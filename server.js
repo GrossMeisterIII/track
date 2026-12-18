@@ -5,85 +5,58 @@ const app = express();
 app.set('trust proxy', true);
 app.use(express.json());
 
-const DESTINO = 'https://grossmeisteriii.github.io/DieOrden/';
-const TG_TOKEN = process.env.TELEGRAM_TOKEN;
-const TG_CHAT  = process.env.TELEGRAM_CHAT_ID;
-
-// códigos de ejemplo -> cámbialos libres
-const CANALES = {
-  ig: 'Instagram (bio)',
-  'bar-centro': 'Bar centro',
-  flyer: 'Flyer repartido',
-  google: 'Ficha de Google'
-};
-
-function ipDe(req) {
-  return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || '';
+const TOKEN   = process.env.TG_TOKEN;
+const CHAT_ID = process.env.TG_CHAT_ID;
+if (!TOKEN || !CHAT_ID) {
+  console.error('Faltan TG_TOKEN o TG_CHAT_ID en Environment de Render');
 }
 
-async function avisar(texto) {
-  if (!TG_TOKEN || !TG_CHAT) return;
-  try {
-    await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: TG_CHAT, text: texto, disable_web_page_preview: true })
-    });
-  } catch (e) { /* si Telegram falla, no rompe la visita */ }
-}
-
-// --- acortador: /r/ig -> redirige con ?origen=ig ---
-app.get('/r/:code', async (req, res) => {
-  const code = String(req.params.code || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  const ip = ipDe(req);
-  const geo = geoip.lookup(ip) || {};
-  const canal = CANALES[code] || code;
-
-  if (code) {
-    avisar(
-      `CLIC en enlace\n` +
-      `Canal: ${canal} (/r/${code})\n` +
-      `Ciudad IP: ${geo.city || '?'}, ${geo.region || '?'} (${geo.country || '?'})\n` +
-      `IP: ${ip}\n` +
-      `Hora: ${new Date().toLocaleString('es-ES', { timeZone: 'Europe/Madrid' })}`
-    );
-  }
-
-  res.redirect(302, DESTINO + (code ? '?origen=' + encodeURIComponent(code) : ''));
+// CORS: la web está en github.io y el server en onrender.com
+app.use((req, res, next) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
 });
 
-// --- lo que ya tenías: /track ---
-app.post('/track', async (req, res) => {
-  const ip = ipDe(req);
-  const geo = geoip.lookup(ip) || {};
-  const b = req.body || {};
-  const canal = b.origen ? (CANALES[b.origen] || b.origen) : 'directo';
-  const zonaIP = (geo.timezone || '').split('/').pop().replace(/_/g, ' ');
+app.get('/', (req, res) => res.send('track ok'));
 
-  const lineas = [
-    'VISITA nueva',
-    `Canal: ${canal}`,
-    `Ciudad IP: ${geo.city || '?'}, ${geo.region || '?'} (${geo.country || '?'})`,
-    `Zona horaria IP: ${zonaIP || '?'}`,
-    `Zona dispositivo: ${b.tz || '?'}`,
-    `Idioma: ${b.lang || '?'}`,
-    `Referrer: ${b.ref || 'directo'}`,
-    `Página: ${b.url || '?'}`,
-    `Pantalla: ${b.screen || '?'}`,
-    `IP: ${ip}`
+async function track(req, res) {
+  let ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+        || req.socket.remoteAddress || '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+
+  let geo = null;
+  if (ip && ip !== '::1' && !ip.startsWith('127.')) geo = geoip.lookup(ip);
+
+  const ua = req.headers['user-agent'] || '';
+  const lines = [
+    'Visita nueva',
+    'IP: ' + ip,
+    'País: ' + (geo ? geo.country : '?'),
+    'Región: ' + (geo && geo.region ? geo.region : '?'),
+    'Ciudad: ' + (geo && geo.city ? geo.city : '?'),
+    'Zona horaria: ' + (geo && geo.timezone ? geo.timezone : '?'),
+    'Coords (aprox IP): ' + (geo && geo.ll ? geo.ll[0].toFixed(2) + ', ' + geo.ll[1].toFixed(2) : '?'),
+    'UA: ' + ua.slice(0, 120)
   ];
 
-  if (b.lat && b.lng) {
-    lineas.push(`GPS: ${b.lat}, ${b.lng} (±${Math.round(b.acc || 0)}m)`);
-  } else {
-    lineas.push('GPS: no dado');
+  try {
+    await fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: CHAT_ID, text: lines.join('\n') })
+    });
+  } catch (e) {
+    console.error('Telegram falló:', e.message);
   }
 
-  await avisar(lineas.join('\n'));
-  res.json({ ok: true, ip, city: geo.city, region: geo.region, country: geo.country });
-});
+  res.json({ ok: true, ip, geo });
+}
 
-app.get('/', (req, res) => res.send('tracker ok'));
+app.post('/track', track);
+app.get('/track', track);
 
-const PORT = process.env.PORT || 10000;
-app.listen(PORT, () => console.log('Escuchando en ' + PORT));
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log('listening on ' + PORT));
